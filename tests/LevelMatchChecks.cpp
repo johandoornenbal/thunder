@@ -1,0 +1,174 @@
+#include <juce_audio_utils/juce_audio_utils.h>
+#include <iostream>
+#include "../Source/ThunderEngine.h"
+
+int main() {
+    juce::ScopedJuceInitialiser_GUI init;
+    std::unique_ptr<juce::AudioProcessor> p(createPluginFilter());
+    if(p->getParameters().size()!=4 || !p->hasEditor()) return 1;
+    p->setRateAndBufferSizeDetails(48000,512); p->prepareToPlay(48000,512);
+    p->getParameters()[0]->setValueNotifyingHost(.7f);
+    juce::MemoryBlock state; p->getStateInformation(state);
+    p->getParameters()[0]->setValueNotifyingHost(.1f);
+    p->setStateInformation(state.getData(),static_cast<int>(state.getSize()));
+    if(std::abs(p->getParameters()[0]->getValue()-.7f)>1e-6f) return 2;
+    juce::AudioBuffer<float> audio(2,512);
+    for(int ch=0;ch<2;++ch) for(int i=0;i<512;++i) audio.setSample(ch,i,.4f*std::sin(i*.05f));
+    juce::MidiBuffer midi; p->processBlock(audio,midi);
+    if(!std::isfinite(audio.getMagnitude(0,512)) || audio.getMagnitude(0,512)<.01f) return 3;
+    // Exercise both meters with a sustained stereo signal before rendering.
+    for(int block=0;block<280;++block) {
+        for(int i=0;i<512;++i) {
+            const auto phase=static_cast<float>(block*512+i);
+            audio.setSample(0,i,.9f*std::sin(phase*.05f));
+            audio.setSample(1,i,.22f*std::sin(phase*.031f));
+        }
+        p->processBlock(audio,midi);
+    }
+    std::unique_ptr<juce::AudioProcessorEditor> editor(p->createEditor());
+    // A known 0.5x output gain must learn +6.0206 dB without modifying the DSP.
+    p->getParameters()[0]->setValueNotifyingHost(0.f);
+    p->getParameters()[1]->setValueNotifyingHost(.5f);
+    p->prepareToPlay(48000,512);
+    auto* learn=dynamic_cast<juce::Button*>(editor->getChildComponent(0)->findChildWithID("learnMatch"));
+    auto* reset=dynamic_cast<juce::Button*>(editor->getChildComponent(0)->findChildWithID("resetMatch"));
+    if(!learn || !reset) return 10;
+    learn->onClick();
+    auto feed=[&](int blocks) {
+        for(int block=0;block<blocks;++block) {
+            for(int i=0;i<512;++i) {
+                auto value=.2f*std::sin(static_cast<float>(block*512+i)*.13f);
+                audio.setSample(0,i,value); audio.setSample(1,i,value*.6f);
+            }
+            p->processBlock(audio,midi);
+        }
+    };
+    feed(1550);
+    for(int i=0;i<512;++i) {
+        auto expected=.2f*std::sin(static_cast<float>(1549*512+i)*.13f);
+        if(std::abs(audio.getSample(0,i)-expected)>2e-6f) return 18;
+    }
+    // Compensation is fixed after learning; further processing must retain the trim.
+    feed(5);
+    juce::MemoryBlock learned; p->getStateInformation(learned);
+    auto xml=juce::AudioProcessor::getXmlFromBinary(learned.getData(),static_cast<int>(learned.getSize()));
+    if(!xml || !xml->getBoolAttribute("hasMatch") || std::abs(xml->getDoubleAttribute("matchDb")-6.0206)>.03) return 11;
+    // Learned adjustment is frozen and restores in a fresh instance.
+    std::unique_ptr<juce::AudioProcessor> restored(createPluginFilter());
+    restored->setStateInformation(learned.getData(),static_cast<int>(learned.getSize()));
+    restored->prepareToPlay(48000,512);
+    juce::MemoryBlock savedAgain; restored->getStateInformation(savedAgain);
+    auto copy=juce::AudioProcessor::getXmlFromBinary(savedAgain.getData(),static_cast<int>(savedAgain.getSize()));
+    if(!copy || std::abs(copy->getDoubleAttribute("matchDb")-6.0206)>.03) return 12;
+    // Recalled compensation also applies in double precision, across scratch boundaries.
+    restored->setProcessingPrecision(juce::AudioProcessor::doublePrecision);
+    restored->prepareToPlay(48000,1025);
+    juce::AudioBuffer<double> precise(2,1025);
+    for(int i=0;i<1025;++i) {
+        precise.setSample(0,i,.2*std::sin(i*.13));
+        precise.setSample(1,i,.12*std::sin(i*.13));
+    }
+    restored->processBlock(precise,midi);
+    for(int i=0;i<1025;++i)
+        if(std::abs(precise.getSample(0,i)-.2*std::sin(i*.13))>2.e-6) return 24;
+    // Disabling matching restores the wet output while retaining the learned gain.
+    p->getParameters()[2]->setValueNotifyingHost(0.f); feed(5);
+    for(int i=0;i<512;++i) {
+        auto expected=.1f*std::sin(static_cast<float>(4*512+i)*.13f);
+        if(std::abs(audio.getSample(0,i)-expected)>2e-6f) return 22;
+    }
+    p->getParameters()[2]->setValueNotifyingHost(1.f); feed(5);
+    // Relearning measures before the previous compensation, so it must learn +6.02 dB again.
+    learn->onClick(); feed(1550);
+    p->getStateInformation(savedAgain);
+    copy=juce::AudioProcessor::getXmlFromBinary(savedAgain.getData(),static_cast<int>(savedAgain.getSize()));
+    if(!copy || std::abs(copy->getDoubleAttribute("matchDb")-6.0206)>.03) return 23;
+    // Recreate the editor to verify the persisted adjustment is visible immediately.
+    editor.reset(p->createEditor());
+    auto* display=dynamic_cast<juce::Label*>(editor->getChildComponent(0)->findChildWithID("matchReadout"));
+    if(!display || !display->getText().contains("+6.0 dB")) return 13;
+    // Screenshot the real learned state before clearing it.
+    juce::Image image(juce::Image::ARGB,editor->getWidth(),editor->getHeight(),true);
+    juce::Graphics g(image); editor->paintEntireComponent(g,true);
+    juce::File target=juce::File::getCurrentWorkingDirectory().getChildFile("ui-preview.png");
+    if(auto out=target.createOutputStream()) {
+        out->setPosition(0); out->truncate();
+        if(!juce::PNGImageFormat().writeImageToStream(image,*out)) return 8;
+    }
+    else return 4;
+    auto saved=juce::ImageFileFormat::loadFrom(target);
+    if(saved.getWidth()!=editor->getWidth() || saved.getHeight()!=editor->getHeight()) return 9;
+    if(editor->getWidth()!=840 || editor->getHeight()!=810) return 5;
+    int meters=0;
+    for(auto* child:editor->getChildComponent(0)->getChildren()) {
+        if(child->getTitle().startsWith("Output level")) {
+            ++meters;
+            if(!editor->getLocalBounds().contains(child->getBounds())) return 6;
+        }
+    }
+    if(meters!=1) return 7;
+    reset=dynamic_cast<juce::Button*>(editor->getChildComponent(0)->findChildWithID("resetMatch"));
+    reset->onClick();
+    auto* clearDisplay=dynamic_cast<juce::Label*>(editor->getChildComponent(0)->findChildWithID("matchReadout"));
+    if(!clearDisplay || !clearDisplay->getText().contains("--")) return 19;
+    feed(4);
+    juce::MemoryBlock cleared; p->getStateInformation(cleared);
+    auto resetXml=juce::AudioProcessor::getXmlFromBinary(cleared.getData(),static_cast<int>(cleared.getSize()));
+    if(!resetXml || resetXml->getBoolAttribute("hasMatch") || resetXml->getDoubleAttribute("matchDb")!=0) return 14;
+    if(p->getParameters()[0]->getValue()!=0.f || p->getParameters()[1]->getValue()!=.5f) return 15;
+    // Internal A/B returns the original samples after its short switching fade.
+    p->getParameters()[3]->setValueNotifyingHost(1.f); feed(4);
+    for(int i=0;i<512;++i) {
+        auto expected=.2f*std::sin(static_cast<float>(3*512+i)*.13f);
+        if(audio.getSample(0,i)!=expected || audio.getSample(1,i)!=expected*.6f) return 16;
+    }
+    // A legacy two-parameter session opens with no learned adjustment.
+    xml->removeAttribute("matchDb"); xml->removeAttribute("hasMatch");
+    for(int i=xml->getNumChildElements()-1;i>=0;--i) {
+        auto* child=xml->getChildElement(i);
+        if(child->getStringAttribute("id")=="original" || child->getStringAttribute("id")=="matchEnabled") xml->removeChildElement(child,true);
+    }
+    restored->getParameters()[3]->setValueNotifyingHost(1.f);
+    juce::MemoryBlock legacy; juce::AudioProcessor::copyXmlToBinary(*xml,legacy);
+    restored->setStateInformation(legacy.getData(),static_cast<int>(legacy.getSize()));
+    restored->getStateInformation(savedAgain);
+    copy=juce::AudioProcessor::getXmlFromBinary(savedAgain.getData(),static_cast<int>(savedAgain.getSize()));
+    if(copy->getBoolAttribute("hasMatch") || restored->getParameters()[3]->getValue()>.5f) return 17;
+    // Exercise each size, render it, and recall the selection in a fresh processor.
+    auto* sizeChoice=dynamic_cast<juce::ComboBox*>(editor->getChildComponent(0)->findChildWithID("uiSize"));
+    if(!sizeChoice || sizeChoice->getNumItems()!=3 || sizeChoice->getSelectedId()!=2) return 26;
+    for(int id : {1,3,2}) {
+        sizeChoice->setSelectedId(id,juce::sendNotificationSync);
+        const float scale=id==1?.75f:id==3?1.25f:1.f;
+        const int width=juce::roundToInt(840*scale),height=juce::roundToInt(810*scale);
+        if(editor->getWidth()!=width || editor->getHeight()!=height) return 27;
+        auto* panel=editor->getChildComponent(0);
+        for(auto* child:panel->getChildren()) {
+            const auto bounds=editor->getLocalArea(panel,child->getBounds());
+            if(!editor->getLocalBounds().contains(bounds)) return 28;
+            const auto centre=editor->getLocalPoint(child,child->getLocalBounds().getCentre());
+            if(editor->getComponentAt(centre)==editor.get()) return 29;
+        }
+        juce::Image scaled(juce::Image::ARGB,width,height,true);
+        juce::Graphics graphics(scaled); editor->paintEntireComponent(graphics,true);
+        auto file=juce::File::getCurrentWorkingDirectory().getChildFile("ui-size-"+juce::String(id)+".png");
+        if(auto stream=file.createOutputStream()) {
+            stream->setPosition(0); stream->truncate();
+            if(!juce::PNGImageFormat().writeImageToStream(scaled,*stream)) return 30;
+        } else return 31;
+        juce::MemoryBlock sized; p->getStateInformation(sized);
+        restored->setStateInformation(sized.getData(),static_cast<int>(sized.getSize()));
+        std::unique_ptr<juce::AudioProcessorEditor> recalled(restored->createEditor());
+        if(recalled->getWidth()!=width || recalled->getHeight()!=height) return 32;
+        auto* recalledChoice=dynamic_cast<juce::ComboBox*>(recalled->getChildComponent(0)->findChildWithID("uiSize"));
+        if(!recalledChoice || recalledChoice->getSelectedId()!=id) return 33;
+    }
+    // Older sessions have no size property and open at the original dimensions.
+    copy->removeAttribute("uiSize");
+    juce::MemoryBlock oldSize; juce::AudioProcessor::copyXmlToBinary(*copy,oldSize);
+    restored->setStateInformation(oldSize.getData(),static_cast<int>(oldSize.getSize()));
+    std::unique_ptr<juce::AudioProcessorEditor> legacyEditor(restored->createEditor());
+    if(legacyEditor->getWidth()!=840 || legacyEditor->getHeight()!=810) return 34;
+    editor.reset(); p->releaseResources();
+    std::cout<<"Parameter state round-trip, stereo processing, and editor render passed\n";
+}

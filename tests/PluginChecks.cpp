@@ -4,7 +4,7 @@
 int main() {
     juce::ScopedJuceInitialiser_GUI init;
     std::unique_ptr<juce::AudioProcessor> p(createPluginFilter());
-    if(p->getParameters().size()!=2 || !p->hasEditor()) return 1;
+    if(p->getParameters().size()!=4 || !p->hasEditor()) return 1;
     p->setRateAndBufferSizeDetails(48000,512); p->prepareToPlay(48000,512);
     p->getParameters()[0]->setValueNotifyingHost(.7f);
     juce::MemoryBlock state; p->getStateInformation(state);
@@ -35,9 +35,9 @@ int main() {
     else return 4;
     auto saved=juce::ImageFileFormat::loadFrom(target);
     if(saved.getWidth()!=editor->getWidth() || saved.getHeight()!=editor->getHeight()) return 9;
-    if(editor->getWidth()!=840 || editor->getHeight()!=650) return 5;
+    if(editor->getWidth()!=840 || editor->getHeight()!=810) return 5;
     int meters=0;
-    for(auto* child:editor->getChildren()) {
+    for(auto* child:editor->getChildComponent(0)->getChildren()) {
         if(child->getTitle()=="Output level") {
             ++meters;
             if(!editor->getLocalBounds().contains(child->getBounds())) return 6;
@@ -45,7 +45,7 @@ int main() {
     }
     if(meters!=1) return 7;
     int sliders=0;
-    for(auto* child:editor->getChildren()) if(auto* slider=dynamic_cast<juce::Slider*>(child)) {
+    for(auto* child:editor->getChildComponent(0)->getChildren()) if(auto* slider=dynamic_cast<juce::Slider*>(child)) {
         ++sliders;
         if(slider->getMinimum()!=0. || slider->getMaximum()!=1.) return 10;
         slider->setValue(.25,juce::sendNotificationSync);
@@ -53,7 +53,8 @@ int main() {
         if(std::abs(p->getParameters()[index]->getValue()-.25f)>1.e-6f) return 11;
     }
     if(sliders!=2) return 12;
-    for(auto* child:editor->getChildren()) if(auto* button=dynamic_cast<juce::TextButton*>(child)) button->onClick();
+    for(auto* child:editor->getChildComponent(0)->getChildren()) if(child->getComponentID()=="resetDefaults")
+        if(auto* button=dynamic_cast<juce::TextButton*>(child)) button->onClick();
     for(auto* parameter:p->getParameters()) if(parameter->getValue()!=parameter->getDefaultValue()) return 13;
     p->setProcessingPrecision(juce::AudioProcessor::doublePrecision);
     p->prepareToPlay(48000,64);
