@@ -132,7 +132,7 @@ audio. **Finish Learning** accepts at least 3 seconds. The signed adjustment and
 input/processed LUFS appear in the display. The gain stays fixed until you relearn
 or use **Reset Match**; relearn after changing Thunder or Output.
 
-**Match ON/OFF** preserves the learned gain. **A: Original / B: Processed** compares
+**Match ON/OFF** preserves the learned gain. **Listen: Original / Listen: Processed** compares
 the original input with the processed path using short fades. Gain is capped at
 ±24 dB and does not limit peaks or guarantee headroom. Matching uses bounded
 storage without audio-thread allocations and never feeds back into Airwindows DSP.
@@ -143,3 +143,21 @@ The top-right menu offers **Small (75%)**, **Medium (100%)**, and **Large (125%)
 The whole interface scales proportionally. The selection is saved per instance
 with the session and retained when reopening the editor. Older sessions open at
 Medium. The implementation follows the level matching and scaling used in Wide.
+
+## Settings A/B and blind comparison
+
+Dial in one sound, learn its LUFS match if desired, then click **Save A**.
+Set up the second sound and click **Save B**. Click **A** or **B** to recall that
+snapshot immediately, including its learned gain, measured LUFS, Match
+ON/OFF, and Original/Processed setting. Edits affect the current sound.
+Click **Save A** or **Save B** again to replace that snapshot.
+
+With both slots saved, **Blind Compare** randomly assigns A and B to buttons
+**1** and **2** with equal odds for either assignment, then activates **1**.
+The assignment stays fixed while you switch between the two numbered
+buttons. Only **1**, **2**, and **Reveal** are visible. **Reveal** restores
+the editor, highlights the active A/B slot, and keeps it playing. Each new
+blind session draws a fresh assignment.
+
+The DAW project saves both snapshots and the current sound. Blind mode is
+temporary and reopens in the normal view when the project is loaded.
